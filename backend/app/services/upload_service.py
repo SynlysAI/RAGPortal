@@ -1,12 +1,15 @@
 """上传业务逻辑:WeKnora 调用 + SQLite 双写。"""
+import contextlib
 import hashlib
 
 from fastapi import UploadFile
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.weknora import WeknoraError, upload_file as weknora_upload_file
 from app.models.upload import Upload
 from app.services.kb_service import find_kb, is_kb_allowed
+from app.services.sync_service import sync_one
 
 
 class UploadError(Exception):
@@ -16,6 +19,14 @@ class UploadError(Exception):
         super().__init__(message)
         self.status_code = status_code
         self.message = message
+
+
+class UploadExists(Exception):
+    """文件已在知识库中;``record`` 是 RAGPortal 已保存的那条上传记录。"""
+
+    def __init__(self, record: Upload):
+        super().__init__("文件已存在")
+        self.record = record
 
 
 def _file_extension(filename: str) -> str:
@@ -45,6 +56,7 @@ async def handle_upload(
 
     Raises:
         UploadError: 业务校验失败(权限/大小/类型/重复/上游错误)。
+        UploadExists: 文件已在知识库中,且 RAGPortal 保存有它的上传记录。
     """
     try:
         if not await is_kb_allowed(kb_id):
@@ -88,7 +100,7 @@ async def handle_upload(
         )
     except WeknoraError as e:
         if e.status == 409:
-            raise UploadError(409, "文件已存在") from e
+            raise await _duplicate_upload_error(session, kb_id=kb_id, payload=e.payload) from e
         raise UploadError(e.status, e.message) from e
 
     knowledge_id = weknora_resp.get("id")
@@ -124,3 +136,29 @@ async def handle_upload(
     await session.commit()
     await session.refresh(record)
     return record
+
+
+async def _duplicate_upload_error(session: AsyncSession, *, kb_id: str, payload: dict):
+    """解析 WeKnora 判定重复时对应的既有上传记录。
+
+    Args:
+        session: 异步 DB 会话。
+        kb_id: 本次上传的目标知识库。
+        payload: WeKnora 409 响应体,其中 data 为已存在的文档。
+
+    Returns:
+        找到记录时返回携带该记录的 UploadExists,调用方可按已入库处理;
+        RAGPortal 没有对应记录(文档不是经 RAGPortal 上传的)时退回普通的 UploadError。
+    """
+    data = payload.get("data") if isinstance(payload, dict) else None
+    knowledge_id = str(data.get("id") or "").strip() if isinstance(data, dict) else ""
+    record = None
+    if knowledge_id:
+        stmt = select(Upload).where(Upload.knowledge_id == knowledge_id, Upload.kb_id == kb_id)
+        record = (await session.execute(stmt)).scalars().first()
+    if record is None:
+        return UploadError(409, "文件已存在")
+    with contextlib.suppress(Exception):
+        # 状态刷新只是尽力而为:刷新失败时库内状态仍是一份可用的回执。
+        await sync_one(session, record)
+    return UploadExists(record)

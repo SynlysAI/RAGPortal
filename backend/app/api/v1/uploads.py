@@ -3,6 +3,7 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,7 +13,7 @@ from app.core.db import get_session
 from app.models.upload import Upload
 from app.services.ai4ms_user_service import find_ai4ms_user
 from app.services.sync_service import sync_one, sync_pending
-from app.services.upload_service import UploadError, handle_upload
+from app.services.upload_service import UploadError, UploadExists, handle_upload
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 
@@ -96,7 +97,10 @@ async def upload(
     user: UserInfo = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """上传单个文件到指定 KB。"""
+    """上传单个文件到指定 KB。
+
+    文件已在 KB 中时返回 409:detail 仍是提示文案,existing 是 RAGPortal 已保存的上传记录。
+    """
     settings = get_settings()
     upload_user = await _resolve_upload_user(
         request=request,
@@ -135,6 +139,12 @@ async def upload(
             file_sha256=(file_sha256 or "").strip(),
             max_size_bytes=max_size_mb * 1024 * 1024,
             allowed_types=settings.allowed_file_types_set,
+        )
+    except UploadExists as e:
+        # 文件已在知识库中:保持 409 和原有提示文案,并把既有记录带回,调用方可按已入库处理。
+        return JSONResponse(
+            status_code=409,
+            content={"detail": "文件已存在", "existing": _to_dict(e.record)},
         )
     except UploadError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
