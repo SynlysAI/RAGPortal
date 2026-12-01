@@ -1,4 +1,4 @@
-"""内部系统集成接口。"""
+"""内部系统集成接口：Plane 研究链原文件代理。"""
 
 import hashlib
 from urllib.parse import quote
@@ -14,7 +14,6 @@ from app.models.upload import Upload
 
 
 router = APIRouter(prefix="/api/integrations/research", tags=["integrations"])
-PLANE_RESEARCH_SERVICE_USER_ID = "plane-research-bff"
 
 
 @router.get("/files/{knowledge_id}")
@@ -29,24 +28,25 @@ async def download_research_file(
 ) -> Response:
     """按 Plane 传入的研究链作用域代理一个 WeKnora 原文件。
 
+    调用方须持有有效令牌，Plane 服务身份和用户本人的 AI4MS 账号均可：Plane 配置为
+    个人凭证时，请求携带的是用户个人的令牌。研究链权限由 Plane 校验，这里以
+    “作用域与上传记录完全匹配，且能给出原文件的 SHA-256”作为放行条件。
+
     Args:
         knowledge_id: WeKnora 文档 ID。
         chain_id: Plane 研究链 ID；历史记录为空时以节点 ID 为权威。
         node_id: Plane 研究链节点 ID。
         kb_id: 已绑定的知识库 ID。
         file_hash: Plane 保存的小写 SHA-256 文件哈希。
-        user: HMAC token 解析出的服务身份。
+        user: 令牌解析出的调用身份。
         session: 异步数据库会话。
 
     Returns:
         原文件字节响应。
 
     Raises:
-        HTTPException: 服务身份、上传记录、作用域或上游文档校验失败。
+        HTTPException: 上传记录、作用域或上游文档校验失败。
     """
-    if user.user_id != PLANE_RESEARCH_SERVICE_USER_ID or user.username != PLANE_RESEARCH_SERVICE_USER_ID:
-        raise HTTPException(status_code=403, detail="仅允许 Plane 研究链服务访问")
-
     result = await session.execute(select(Upload).where(Upload.knowledge_id == knowledge_id))
     upload = result.scalars().first()
     scope_matched = upload is not None and (

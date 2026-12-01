@@ -3,7 +3,7 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_user, UserInfo
@@ -240,16 +240,35 @@ async def list_my_uploads(
 @router.get("/{upload_id}")
 async def get_upload(
     upload_id: int,
+    knowledge_id: Optional[str] = Query(None, max_length=36),
     user: UserInfo = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """单条记录详情(同时触发该记录的状态懒同步)。
 
     普通用户只能查自己的记录;admin 可查任何记录。
+    非所有者同时给出该记录的 knowledge_id 时也可以查:Plane 持有上传回执,
+    但记录可能属于另一个账号,例如早期统一由 Plane 服务身份上传的那批。
+
+    Args:
+        upload_id: 上传记录 ID。
+        knowledge_id: 可选的 WeKnora 文档 ID;非所有者凭它读取记录状态。
+        user: 当前登录用户。
+        session: 异步数据库会话。
+
+    Returns:
+        上传记录详情。
+
+    Raises:
+        HTTPException: 记录不存在,或调用方无权查看。
     """
     stmt = select(Upload).where(Upload.id == upload_id)
     if user.role != "admin":
-        stmt = stmt.where(Upload.uploader_user_id == user.user_id)
+        presented = (knowledge_id or "").strip()
+        if presented:
+            stmt = stmt.where(or_(Upload.uploader_user_id == user.user_id, Upload.knowledge_id == presented))
+        else:
+            stmt = stmt.where(Upload.uploader_user_id == user.user_id)
     result = await session.execute(stmt)
     upload = result.scalars().first()
     if upload is None:
