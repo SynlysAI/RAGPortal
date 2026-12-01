@@ -6,10 +6,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.v1.auth import UserInfo
 from app.api.v1.integrations import download_research_file
+from app.main import app
 from app.models.upload import Base, Upload
 
 
@@ -266,3 +268,19 @@ async def test_document_moved_to_another_knowledge_base_is_hidden(session, monke
 
     assert exc.value.status_code == 404
     download_mock.assert_not_awaited()
+
+
+def test_research_download_route_is_mounted():
+    """下载路由必须挂到应用上：未带令牌的请求应到达鉴权并返回 401，而不是 404。"""
+    with TestClient(app) as client:
+        response = client.get(
+            "/api/integrations/research/files/wk-1",
+            params={
+                "chain_id": "chain-1",
+                "node_id": "node-1",
+                "kb_id": "kb-1",
+                "file_hash": CONTENT_SHA256,
+            },
+        )
+
+    assert response.status_code == 401
