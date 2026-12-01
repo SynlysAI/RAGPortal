@@ -12,6 +12,7 @@ from app.api.v1.auth import router as auth_router
 from app.api.v1.api_tokens import router as api_tokens_router
 from app.api.mcp import router as mcp_router
 from app.api.v1.config import router as config_router
+from app.api.v1.integrations import router as integrations_router
 from app.api.v1.kb import router as kb_router
 from app.api.v1.kb_requests import router as kb_requests_router
 from app.api.v1.uploads import router as uploads_router
@@ -46,6 +47,7 @@ def create_app() -> FastAPI:
     app.include_router(uploads_router)
     app.include_router(admin_router)
     app.include_router(admin_kb_requests_router)
+    app.include_router(integrations_router)
     return app
 
 
