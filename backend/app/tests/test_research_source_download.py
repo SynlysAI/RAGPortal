@@ -21,7 +21,7 @@ CONTENT_MD5 = hashlib.md5(CONTENT).hexdigest()
 
 
 def _user(user_id="plane-research-bff"):
-    """构造服务间下载接口的调用身份。"""
+    """构造下载接口的调用身份。"""
     return UserInfo(user_id=user_id, username=user_id, role="user")
 
 
@@ -93,28 +93,39 @@ async def test_plane_service_can_download_matched_research_file(session, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_normal_user_cannot_use_service_download(session, monkeypatch):
-    """普通登录身份不能冒用 Plane 服务间接口。"""
-    download_mock = AsyncMock()
-    monkeypatch.setattr("app.api.v1.integrations.download_knowledge_file", download_mock)
+@pytest.mark.parametrize("user_id", ["plane-research-bff", "student-1"])
+async def test_signed_in_identity_with_matching_scope_and_hash_can_download(session, monkeypatch, user_id):
+    """服务身份和个人账号都能下载作用域与哈希匹配的原文件。
 
+    Plane 配置为个人凭证后,请求携带的是用户本人的 AI4MS 令牌。
+    """
     async with session() as database:
-        with pytest.raises(HTTPException) as exc:
-            await download_research_file(
-                "wk-1",
-                chain_id="chain-1",
-                node_id="node-1",
-                kb_id="kb-1",
-                file_hash=CONTENT_SHA256,
-                user=_user("student-1"),
-                session=database,
-            )
+        database.add(_upload())
+        await database.commit()
+        monkeypatch.setattr(
+            "app.api.v1.integrations.get_knowledge",
+            AsyncMock(return_value={"id": "wk-1", "knowledge_base_id": "kb-1", "file_name": "论文.pdf"}),
+        )
+        monkeypatch.setattr(
+            "app.api.v1.integrations.download_knowledge_file",
+            AsyncMock(return_value=(CONTENT, "application/pdf")),
+        )
 
-    assert exc.value.status_code == 403
-    download_mock.assert_not_awaited()
+        response = await download_research_file(
+            "wk-1",
+            chain_id="chain-1",
+            node_id="node-1",
+            kb_id="kb-1",
+            file_hash=CONTENT_SHA256,
+            user=_user(user_id),
+            session=database,
+        )
+
+    assert response.body == CONTENT
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("user_id", ["plane-research-bff", "student-1"])
 @pytest.mark.parametrize(
     ("chain_id", "node_id", "kb_id"),
     [
@@ -123,7 +134,7 @@ async def test_normal_user_cannot_use_service_download(session, monkeypatch):
         ("chain-1", "node-1", "other-kb"),
     ],
 )
-async def test_scope_mismatch_is_hidden_as_not_found(session, monkeypatch, chain_id, node_id, kb_id):
+async def test_scope_mismatch_is_hidden_as_not_found(session, monkeypatch, chain_id, node_id, kb_id, user_id):
     """任一研究作用域不匹配时不泄露记录存在性。"""
     download_mock = AsyncMock()
     monkeypatch.setattr("app.api.v1.integrations.download_knowledge_file", download_mock)
@@ -138,7 +149,7 @@ async def test_scope_mismatch_is_hidden_as_not_found(session, monkeypatch, chain
                 node_id=node_id,
                 kb_id=kb_id,
                 file_hash=CONTENT_SHA256,
-                user=_user(),
+                user=_user(user_id),
                 session=database,
             )
 
@@ -147,8 +158,9 @@ async def test_scope_mismatch_is_hidden_as_not_found(session, monkeypatch, chain
 
 
 @pytest.mark.asyncio
-async def test_wrong_plane_sha256_is_rejected_after_download(session, monkeypatch):
-    """Plane 传入错误 SHA-256 时不能读取内容。"""
+@pytest.mark.parametrize("user_id", ["plane-research-bff", "student-1"])
+async def test_wrong_plane_sha256_is_rejected_after_download(session, monkeypatch, user_id):
+    """传入错误 SHA-256 时不能读取内容。"""
     async with session() as database:
         database.add(_upload())
         await database.commit()
@@ -168,7 +180,7 @@ async def test_wrong_plane_sha256_is_rejected_after_download(session, monkeypatc
                 node_id="node-1",
                 kb_id="kb-1",
                 file_hash="b" * 64,
-                user=_user(),
+                user=_user(user_id),
                 session=database,
             )
 

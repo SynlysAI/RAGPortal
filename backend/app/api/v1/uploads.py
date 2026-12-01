@@ -3,7 +3,8 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from sqlalchemy import select
+from fastapi.responses import JSONResponse
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_current_user, UserInfo
@@ -12,7 +13,7 @@ from app.core.db import get_session
 from app.models.upload import Upload
 from app.services.ai4ms_user_service import find_ai4ms_user
 from app.services.sync_service import sync_one, sync_pending
-from app.services.upload_service import UploadError, handle_upload
+from app.services.upload_service import UploadError, UploadExists, handle_upload
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 
@@ -96,7 +97,10 @@ async def upload(
     user: UserInfo = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """上传单个文件到指定 KB。"""
+    """上传单个文件到指定 KB。
+
+    文件已在 KB 中时返回 409:detail 仍是提示文案,existing 是 RAGPortal 已保存的上传记录。
+    """
     settings = get_settings()
     upload_user = await _resolve_upload_user(
         request=request,
@@ -135,6 +139,12 @@ async def upload(
             file_sha256=(file_sha256 or "").strip(),
             max_size_bytes=max_size_mb * 1024 * 1024,
             allowed_types=settings.allowed_file_types_set,
+        )
+    except UploadExists as e:
+        # 文件已在知识库中:保持 409 和原有提示文案,并把既有记录带回,调用方可按已入库处理。
+        return JSONResponse(
+            status_code=409,
+            content={"detail": "文件已存在", "existing": _to_dict(e.record)},
         )
     except UploadError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
@@ -240,16 +250,35 @@ async def list_my_uploads(
 @router.get("/{upload_id}")
 async def get_upload(
     upload_id: int,
+    knowledge_id: Optional[str] = Query(None, max_length=36),
     user: UserInfo = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     """单条记录详情(同时触发该记录的状态懒同步)。
 
     普通用户只能查自己的记录;admin 可查任何记录。
+    非所有者同时给出该记录的 knowledge_id 时也可以查:Plane 持有上传回执,
+    但记录可能属于另一个账号,例如早期统一由 Plane 服务身份上传的那批。
+
+    Args:
+        upload_id: 上传记录 ID。
+        knowledge_id: 可选的 WeKnora 文档 ID;非所有者凭它读取记录状态。
+        user: 当前登录用户。
+        session: 异步数据库会话。
+
+    Returns:
+        上传记录详情。
+
+    Raises:
+        HTTPException: 记录不存在,或调用方无权查看。
     """
     stmt = select(Upload).where(Upload.id == upload_id)
     if user.role != "admin":
-        stmt = stmt.where(Upload.uploader_user_id == user.user_id)
+        presented = (knowledge_id or "").strip()
+        if presented:
+            stmt = stmt.where(or_(Upload.uploader_user_id == user.user_id, Upload.knowledge_id == presented))
+        else:
+            stmt = stmt.where(Upload.uploader_user_id == user.user_id)
     result = await session.execute(stmt)
     upload = result.scalars().first()
     if upload is None:
